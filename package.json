@@ -13,7 +13,7 @@
     "deploy": "vite build && wrangler deploy"
   },
   "dependencies": {
-    "@cloudflare/puppeteer": "^1.0.3",
+    "@cloudflare/puppeteer": "^2.0.1",
     "dompurify": "^3.2.6",
     "hono": "^4.8.3",
     "linkedom": "^0.18.11",
