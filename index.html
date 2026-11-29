@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Markdownify Webpage — Edge HTML to Markdown Converter</title>
+    <meta
+      name="description"
+      content="Convert any public webpage into clean, LLM-ready Markdown at the Cloudflare edge with SSRF protection, caching, CSS scoping, and optional JS rendering."
+    />
+    <script>
+      {
+        const saved = localStorage.getItem("color-scheme");
+        if (saved === "light" || saved === "dark") {
+          const meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.setAttribute("content", saved);
+          document.documentElement.dataset.theme = saved;
+        }
+      }
+    </script>
+    <link rel="stylesheet" href="/src/client/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">M↓</span>
+          <div>
+            <p class="brand-title">Markdownify Webpage</p>
+            <p class="brand-subtitle">Cloudflare Workers Edge Converter</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          id="theme-toggle"
+          class="btn btn-ghost"
+          aria-pressed="false"
+          aria-label="Toggle color theme"
+        >
+          <span id="theme-toggle-label">Switch theme</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main-content" class="container main-grid">
+      <section class="hero card" aria-labelledby="page-heading">
+        <h1 id="page-heading">Turn any webpage into clean Markdown</h1>
+        <p class="lead">
+          Fast edge conversion with SSRF protection, Cloudflare Cache API, optional CSS selector
+          scoping, link control, and Browser Rendering fallback.
+        </p>
+
+        <form id="convert-form" action="/" method="GET" novalidate>
+          <div class="form-group">
+            <label for="url-input">Webpage URL <span aria-hidden="true">*</span></label>
+            <div class="url-row">
+              <input
+                id="url-input"
+                name="url"
+                type="url"
+                required
+                placeholder="https://example.com/article"
+                autocomplete="url"
+                enterkeyhint="go"
+                aria-describedby="url-help url-error"
+              />
+              <button type="submit" id="submit-btn" class="btn btn-primary">
+                Convert to Markdown
+              </button>
+            </div>
+            <p id="url-help" class="hint">
+              Public <code>http://</code> or <code>https://</code> URLs only. Private networks and
+              metadata endpoints are blocked.
+            </p>
+            <p id="url-error" class="field-error" role="alert" hidden></p>
+          </div>
+
+          <div class="examples-row" aria-label="Quick example URLs">
+            <span class="examples-label">Try:</span>
+            <button type="button" class="chip" data-example-url="https://example.com">
+              example.com
+            </button>
+            <button
+              type="button"
+              class="chip"
+              data-example-url="https://en.wikipedia.org/wiki/Markdown"
+              data-example-selector="#mw-content-text"
+            >
+              Wikipedia (scoped)
+            </button>
+            <button
+              type="button"
+              class="chip"
+              data-example-url="https://news.ycombinator.com"
+            >
+              Hacker News
+            </button>
+          </div>
+
+          <div class="form-group">
+            <label for="selector-input">
+              CSS selector <span class="optional">(optional)</span>
+            </label>
+            <input
+              id="selector-input"
+              name="selector"
+              type="text"
+              placeholder="e.g. main, article, .post-content"
+              aria-describedby="selector-help"
+            />
+            <p id="selector-help" class="hint">
+              Scope extraction to matching elements instead of the entire document body.
+            </p>
+          </div>
+
+          <fieldset class="options-group">
+            <legend>Conversion Options</legend>
+            <div class="options-grid">
+              <label class="checkbox-card" for="opt-links">
+                <input id="opt-links" type="checkbox" name="links" value="keep" />
+                <span>
+                  <strong>Keep links</strong>
+                  <small>Emit <code>[text](url)</code> instead of unwrapping</small>
+                </span>
+              </label>
+
+              <label class="checkbox-card" for="opt-json">
+                <input id="opt-json" type="checkbox" name="format" value="json" />
+                <span>
+                  <strong>JSON format</strong>
+                  <small>Include title, excerpt, word count &amp; stats</small>
+                </span>
+              </label>
+
+              <label class="checkbox-card" for="opt-render">
+                <input id="opt-render" type="checkbox" name="render" value="js" />
+                <span>
+                  <strong>JS render</strong>
+                  <small>Use Cloudflare Browser Rendering (with fetch fallback)</small>
+                </span>
+              </label>
+
+              <label class="checkbox-card" for="opt-nocache">
+                <input id="opt-nocache" type="checkbox" name="nocache" value="1" />
+                <span>
+                  <strong>Bypass cache</strong>
+                  <small>Force fresh fetch (<code>nocache=1</code>)</small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+        </form>
+
+        <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+      </section>
+
+      <section id="result-section" class="card result-card" aria-labelledby="result-heading" hidden>
+        <div class="result-header">
+          <div>
+            <h2 id="result-heading">Conversion Output</h2>
+            <p id="result-meta" class="result-meta"></p>
+          </div>
+          <div class="result-actions">
+            <button type="button" id="copy-md-btn" class="btn btn-secondary">
+              Copy Markdown
+            </button>
+            <button type="button" id="download-md-btn" class="btn btn-secondary">
+              Download .md
+            </button>
+            <a id="open-api-link" class="btn btn-ghost" href="/?url=https://example.com" target="_blank" rel="noopener">
+              Open Raw API
+            </a>
+          </div>
+        </div>
+
+        <dl class="stats-grid" aria-label="Conversion statistics">
+          <div class="stat-box">
+            <dt>Word Count</dt>
+            <dd id="stat-words">—</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Byte Savings</dt>
+            <dd id="stat-savings">—</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Edge Cache</dt>
+            <dd id="stat-cache">—</dd>
+          </div>
+          <div class="stat-box">
+            <dt>Render Mode</dt>
+            <dd id="stat-mode">—</dd>
+          </div>
+        </dl>
+
+        <div class="tabs-bar" role="tablist" aria-label="Output views">
+          <button
+            type="button"
+            id="tab-preview"
+            class="tab-btn"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-preview"
+          >
+            Preview
+          </button>
+          <button
+            type="button"
+            id="tab-raw"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-raw"
+            tabindex="-1"
+          >
+            Raw Markdown
+          </button>
+          <button
+            type="button"
+            id="tab-json"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-json"
+            tabindex="-1"
+          >
+            JSON Metadata
+          </button>
+        </div>
+
+        <div id="panel-preview" class="tab-panel markdown-preview" role="tabpanel" aria-labelledby="tab-preview"></div>
+        <div id="panel-raw" class="tab-panel" role="tabpanel" aria-labelledby="tab-raw" hidden>
+          <pre class="code-block"><code id="raw-output"></code></pre>
+        </div>
+        <div id="panel-json" class="tab-panel" role="tabpanel" aria-labelledby="tab-json" hidden>
+          <pre class="code-block"><code id="json-output"></code></pre>
+        </div>
+      </section>
+
+      <section class="card api-card" aria-labelledby="api-heading">
+        <div class="api-header">
+          <h2 id="api-heading">API &amp; CLI Usage</h2>
+          <button type="button" id="copy-curl-btn" class="btn btn-secondary btn-sm">
+            Copy curl
+          </button>
+        </div>
+        <p class="hint">
+          Backwards-compatible with <code>GET /?url=&lt;target&gt;</code>. Supports optional
+          <code>selector</code>, <code>links=keep|strip</code>, <code>format=json</code>,
+          <code>render=js</code>, and <code>nocache=1</code>.
+        </p>
+        <pre class="code-block"><code id="curl-example">curl -sS "https://markdownify.kinlan-test.workers.dev/?url=https%3A%2F%2Fexample.com"</code></pre>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p>
+          Migrated from <code>paulkinlan/markdownify_webpage</code> to Cloudflare Workers.
+        </p>
+        <p id="copy-feedback" class="visually-hidden" aria-live="polite"></p>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
