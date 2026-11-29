@@ -10,7 +10,8 @@ A fast webpage-to-Markdown conversion API and interactive web studio built on **
 - **Optional Headless Browser Rendering (`render=js`):** Renders JavaScript-heavy single-page apps with Cloudflare Browser Rendering (`@cloudflare/puppeteer` + `BROWSER` binding) under a strict 12-second timeout and request interception, automatically falling back to standard fetch (`X-Render-Mode: fetch-fallback`) if unavailable or timed out.
 - **Flexible Extraction Controls:** Scope output with CSS selectors (`selector=article`), keep or unwrap hyperlinks (`links=keep|strip`), and bypass cache reads on demand (`nocache=1`).
 - **Strict SSRF Protection:** Enforces `http:`/`https:` schemes, rejects `localhost`, `.local`/`.internal` domains, single-label hosts, private/loopback/link-local/CGNAT/metadata IPv4 and IPv6 ranges, validates every redirect hop manually (up to 5 hops), blocks unsafe subrequests during Browser Rendering, and caps response reads at 5 MiB.
-- **Edge Caching & Telemetry Headers:** Caches responses for 10 minutes (`600s`) in Cloudflare `caches.default` keyed by normalized URL and options, exposing `X-Cache`, `X-Render-Mode`, `X-Word-Count`, `X-HTML-Bytes`, `X-Markdown-Bytes`, and `X-Selector-Matched` headers with permissive CORS.
+- **Edge Caching, SWR, ETag & Coalescing:** Caches responses (`Cache-Control: public, max-age=600, stale-while-revalidate=3600`) in Cloudflare `caches.default` keyed by normalized URL and options, supports `ETag` / `If-None-Match` (`304 Not Modified`), revalidates stale entries in the background via `ctx.waitUntil`, coalesces concurrent identical `!nocache` requests in-isolate, and exposes `ETag`, `X-Cache` (`MISS`, `HIT`, `STALE`), `X-Render-Mode`, `X-Word-Count`, `X-HTML-Bytes`, `X-Markdown-Bytes`, and `X-Selector-Matched` headers with permissive CORS.
+- **LLM-Friendly Discovery (`GET /llms.txt`):** Machine-readable API specification for AI agents and crawlers.
 - **Service Binding Ready:** Exports a standard `fetch` handler so sibling Workers on the same Cloudflare account (such as `veo-feed`) can call Markdownify over internal Service Bindings with zero public-internet latency.
 - **Interactive Web Studio (`GET /`):** Accessible UI when `?url=` is omitted, with DOMPurify-sanitized live Markdown preview, raw Markdown view, JSON inspector, byte-reduction stats, one-click copy/download, and generated `curl` snippets.
 
@@ -21,8 +22,8 @@ Built with Hono, `linkedom`, `turndown`, `@cloudflare/puppeteer`, and Vite (`@cl
 | Resource | Binding | Configuration | Purpose |
 | --- | --- | --- | --- |
 | **Browser Rendering** | `BROWSER` | `browser.binding` | Optional headless Chromium rendering for `render=js` requests |
-| **Static Assets** | `ASSETS` | `run_worker_first: ["/", "/health"]` | Serves Vite-built interactive landing page when `?url=` is omitted |
-| **Cache API** | `caches.default` | 600s TTL | Caches converted Markdown/JSON responses at the edge |
+| **Static Assets** | `ASSETS` | `run_worker_first: ["/", "/health", "/llms.txt"]` | Serves Vite-built interactive landing page when `?url=` is omitted |
+| **Cache API** | `caches.default` | 600s TTL + 3600s SWR | Caches converted Markdown/JSON responses at the edge |
 | **Observability** | — | `observability.logs` | Structured JSON conversion metrics and error logs |
 
 ### Project Structure
@@ -50,6 +51,7 @@ Built with Hono, `linkedom`, `turndown`, `@cloudflare/puppeteer`, and Vite (`@cl
 | `GET` | `/` | Interactive web UI (when `?url=` is omitted) |
 | `GET` | `/?url=<encoded-url>` | Converts the target public webpage to Markdown or JSON |
 | `GET` | `/health` | Returns `{ ok: true, service: "markdownify", browserAvailable }` |
+| `GET` | `/llms.txt` | Machine-readable API documentation for LLMs and agents |
 | `OPTIONS` | `*` | CORS preflight (`204`) |
 
 ### Query Parameters (`GET /?url=...`)

@@ -29,16 +29,16 @@ const BLOCKED_HOST_SUFFIXES = [
 ];
 
 /**
- * Parses a dotted-quad IPv4 string into an unsigned 32-bit integer.
- * Returns null if the string is not a canonical dotted-quad IPv4 address.
+ * Parses a canonical dotted-quad decimal IPv4 string into an unsigned 32-bit integer.
+ * Used for IPv6-embedded IPv4 literals (RFC 4291), which forbid octal/hex/shorthand forms.
  */
-export function parseIPv4(host: string): number | null {
+function parseCanonicalIPv4(host: string): number | null {
   const parts = host.split(".");
   if (parts.length !== 4) return null;
 
   let value = 0;
   for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
     const octet = Number(part);
     if (octet < 0 || octet > 255) return null;
     value = ((value << 8) | octet) >>> 0;
@@ -46,13 +46,65 @@ export function parseIPv4(host: string): number | null {
   return value;
 }
 
+function parseIPv4Number(part: string): number | null {
+  if (!part) return null;
+  if (/^0x[0-9a-f]+$/i.test(part)) {
+    const val = Number.parseInt(part.slice(2), 16);
+    return Number.isSafeInteger(val) ? val : null;
+  }
+  if (part === "0x" || part === "0X") {
+    return 0;
+  }
+  if (part.length > 1 && part.startsWith("0")) {
+    if (!/^0[0-7]+$/.test(part)) return null;
+    const val = Number.parseInt(part.slice(1), 8);
+    return Number.isSafeInteger(val) ? val : null;
+  }
+  if (!/^\d+$/.test(part)) return null;
+  const val = Number.parseInt(part, 10);
+  return Number.isSafeInteger(val) ? val : null;
+}
+
+/**
+ * Parses an IPv4 address (canonical dotted-quad, octal, hex, or shorthand forms
+ * such as `127.1`, `0177.0.0.1`, `0x7f000001`, or `2130706433`) into an unsigned 32-bit integer.
+ * Returns null if the string is not a valid IPv4 address.
+ */
+export function parseIPv4(host: string): number | null {
+  if (!host) return null;
+  const parts = host.split(".");
+  if (parts.length < 1 || parts.length > 4) return null;
+
+  const numbers: number[] = [];
+  for (const part of parts) {
+    const parsed = parseIPv4Number(part);
+    if (parsed === null || parsed < 0) return null;
+    numbers.push(parsed);
+  }
+
+  for (let i = 0; i < numbers.length - 1; i++) {
+    if (numbers[i] > 255) return null;
+  }
+
+  const lastLimit = 256 ** (5 - numbers.length);
+  const last = numbers[numbers.length - 1];
+  if (last >= lastLimit) return null;
+
+  let value = last;
+  for (let i = 0; i < numbers.length - 1; i++) {
+    value += numbers[i] * 256 ** (3 - i);
+  }
+  return value >>> 0;
+}
+
 /**
  * Checks whether an unsigned 32-bit IPv4 integer falls into a blocked
- * private, loopback, link-local, CGNAT, multicast, or reserved range.
+ * private, loopback, link-local, CGNAT, documentation, multicast, or reserved range.
  */
 export function isBlockedIPv4Int(ip: number): boolean {
   const firstOctet = ip >>> 24;
   const top16 = ip >>> 16;
+  const top24 = ip >>> 8;
 
   if (firstOctet === 0) return true; // 0.0.0.0/8
   if (firstOctet === 10) return true; // 10.0.0.0/8 (RFC 1918)
@@ -60,9 +112,12 @@ export function isBlockedIPv4Int(ip: number): boolean {
   if (firstOctet === 127) return true; // 127.0.0.0/8 (Loopback)
   if (top16 === 0xa9fe) return true; // 169.254.0.0/16 (Link-local / Cloud Metadata)
   if ((ip & 0xfff00000) >>> 0 === 0xac100000) return true; // 172.16.0.0/12 (RFC 1918)
-  if ((ip >>> 8) === 0xc00000) return true; // 192.0.0.0/24 (IETF protocol)
+  if (top24 === 0xc00000) return true; // 192.0.0.0/24 (IETF protocol)
+  if (top24 === 0xc00002) return true; // 192.0.2.0/24 (TEST-NET-1, RFC 5737)
   if (top16 === 0xc0a8) return true; // 192.168.0.0/16 (RFC 1918)
   if ((ip & 0xfffe0000) >>> 0 === 0xc6120000) return true; // 198.18.0.0/15 (Benchmarking)
+  if (top24 === 0xc63364) return true; // 198.51.100.0/24 (TEST-NET-2, RFC 5737)
+  if (top24 === 0xcb0071) return true; // 203.0.113.0/24 (TEST-NET-3, RFC 5737)
   if (firstOctet >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
 
   return false;
@@ -82,7 +137,7 @@ export function parseIPv6(host: string): number[] | null {
   const lastColon = working.lastIndexOf(":");
   const maybeV4 = working.slice(lastColon + 1);
   if (maybeV4.includes(".")) {
-    const ipv4Int = parseIPv4(maybeV4);
+    const ipv4Int = parseCanonicalIPv4(maybeV4);
     if (ipv4Int === null) return null;
     const hi = ((ipv4Int >>> 16) & 0xffff).toString(16);
     const lo = (ipv4Int & 0xffff).toString(16);
@@ -131,8 +186,8 @@ export function isBlockedIPv6(hextets: number[]): boolean {
     hextets[3] === 0 &&
     hextets[4] === 0;
 
-  // ::/128 (unspecified) and ::1/128 (loopback)
-  if (isAllZeroPrefix && hextets[5] === 0 && hextets[6] === 0 && hextets[7] <= 1) {
+  // ::/96 (unspecified, loopback, and deprecated IPv4-compatible IPv6 addresses)
+  if (isAllZeroPrefix && hextets[5] === 0) {
     return true;
   }
 
@@ -140,6 +195,11 @@ export function isBlockedIPv6(hextets: number[]): boolean {
   if (isAllZeroPrefix && hextets[5] === 0xffff) {
     const embeddedV4 = ((hextets[6] << 16) | hextets[7]) >>> 0;
     return isBlockedIPv4Int(embeddedV4);
+  }
+
+  // 100::/64 (Discard-Only Address Block, RFC 6666)
+  if (hextets[0] === 0x0100 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0) {
+    return true;
   }
 
   // 64:ff9b::/96 (NAT64 well-known prefix)
@@ -158,6 +218,17 @@ export function isBlockedIPv6(hextets: number[]): boolean {
   // 64:ff9b:1::/48 (NAT64 local-use)
   if (hextets[0] === 0x0064 && hextets[1] === 0xff9b && hextets[2] === 0x0001) {
     return true;
+  }
+
+  // 2001:db8::/32 (Documentation prefix, RFC 3849)
+  if (hextets[0] === 0x2001 && hextets[1] === 0x0db8) {
+    return true;
+  }
+
+  // 2002::/16 (6to4 tunneling embedding IPv4 in hextets 1 and 2)
+  if (hextets[0] === 0x2002) {
+    const embeddedV4 = ((hextets[1] << 16) | hextets[2]) >>> 0;
+    return isBlockedIPv4Int(embeddedV4);
   }
 
   // fc00::/7 (Unique Local Addresses)
