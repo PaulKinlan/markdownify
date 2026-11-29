@@ -14,6 +14,46 @@ export interface BrowserRenderFailure {
 
 const BROWSER_TOTAL_TIMEOUT_MS = 12_000;
 
+export type BrowserRequestDecision =
+  | { allow: true }
+  | { allow: false; errorCode?: "blockedbyclient" };
+
+/**
+ * Evaluates whether a browser-initiated navigation or subrequest should proceed.
+ * Enforces SSRF validation on all http(s) URLs, blocks dangerous non-http(s) schemes
+ * (file:, ftp:, ws:, chrome:, etc.), and drops heavy media/image/font subresources.
+ */
+export function shouldAllowBrowserRequest(
+  rawUrl: string,
+  resourceType: string,
+): BrowserRequestDecision {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { allow: false, errorCode: "blockedbyclient" };
+  }
+
+  if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+    const check = validateTargetUrl(rawUrl);
+    if (!check.ok) {
+      return { allow: false, errorCode: "blockedbyclient" };
+    }
+  } else if (
+    parsed.protocol !== "data:" &&
+    parsed.protocol !== "blob:" &&
+    rawUrl.toLowerCase() !== "about:blank"
+  ) {
+    return { allow: false, errorCode: "blockedbyclient" };
+  }
+
+  if (resourceType === "image" || resourceType === "media" || resourceType === "font") {
+    return { allow: false };
+  }
+
+  return { allow: true };
+}
+
 /**
  * Renders a target webpage using Cloudflare Browser Rendering (`env.BROWSER`).
  * Applies SSRF request interception on all browser-initiated navigations/subrequests,
@@ -36,6 +76,7 @@ export async function renderPageWithBrowser(
       browser = await puppeteer.launch(browserBinding as Parameters<typeof puppeteer.launch>[0]);
       if (timedOut) {
         await browser.close().catch(() => {});
+        browser = null;
         return { ok: false, reason: "browser-timeout" };
       }
 
@@ -43,17 +84,12 @@ export async function renderPageWithBrowser(
 
       await page.setRequestInterception(true);
       page.on("request", (interceptedRequest) => {
-        const reqUrl = interceptedRequest.url();
-        if (reqUrl.startsWith("http://") || reqUrl.startsWith("https://")) {
-          const check = validateTargetUrl(reqUrl);
-          if (!check.ok) {
-            void interceptedRequest.abort("blockedbyclient").catch(() => {});
-            return;
-          }
-        }
-        const resourceType = interceptedRequest.resourceType();
-        if (resourceType === "image" || resourceType === "media" || resourceType === "font") {
-          void interceptedRequest.abort().catch(() => {});
+        const decision = shouldAllowBrowserRequest(
+          interceptedRequest.url(),
+          interceptedRequest.resourceType(),
+        );
+        if (!decision.allow) {
+          void interceptedRequest.abort(decision.errorCode).catch(() => {});
           return;
         }
         void interceptedRequest.continue().catch(() => {});
@@ -86,6 +122,10 @@ export async function renderPageWithBrowser(
   const timeoutPromise = new Promise<BrowserRenderFailure>((resolve) => {
     timer = setTimeout(() => {
       timedOut = true;
+      if (browser) {
+        void browser.close().catch(() => {});
+        browser = null;
+      }
       resolve({ ok: false, reason: `browser-timeout-${BROWSER_TOTAL_TIMEOUT_MS}ms` });
     }, BROWSER_TOTAL_TIMEOUT_MS);
   });

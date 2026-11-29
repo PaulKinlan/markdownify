@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { shouldAllowBrowserRequest } from "../src/worker/browser";
 import {
   isBlockedIPv4Int,
   isBlockedIPv6,
@@ -61,6 +62,12 @@ describe("validateTargetUrl", () => {
       "http://100.64.0.1",
       "http://100.127.255.254",
       "http://0.0.0.0",
+      "http://0177.0.0.1",
+      "http://012.0.0.1",
+      "http://0x7f.1",
+      "http://192.0.2.1",
+      "http://198.51.100.1",
+      "http://203.0.113.1",
     ];
     for (const url of blocked) {
       const res = validateTargetUrl(url);
@@ -77,16 +84,20 @@ describe("validateTargetUrl", () => {
     expect(validateTargetUrl("http://93.184.216.34").ok).toBe(true);
   });
 
-  it("blocks IPv6 loopback, ULA, link-local, and IPv4-mapped private addresses", () => {
+  it("blocks IPv6 loopback, ULA, link-local, discard, documentation, and IPv4-mapped private addresses", () => {
     const blocked = [
       "http://[::1]/",
       "http://[::]/",
+      "http://[100::1]/",
       "http://[fc00::1]/",
       "http://[fd12:3456:789a::1]/",
       "http://[fe80::1]/",
       "http://[::ffff:127.0.0.1]/",
       "http://[::ffff:169.254.169.254]/",
       "http://[::ffff:10.0.0.5]/",
+      "http://[::127.0.0.1]/",
+      "http://[2001:db8::1]/",
+      "http://[2002:7f00:0001::1]/",
     ];
     for (const url of blocked) {
       const res = validateTargetUrl(url);
@@ -96,14 +107,69 @@ describe("validateTargetUrl", () => {
     expect(validateTargetUrl("http://[2606:4700:4700::1111]/").ok).toBe(true);
   });
 
-  it("parses IPv4 and IPv6 helpers accurately", () => {
+  it("parses IPv4 (including octal, hex, shorthand) and IPv6 helpers accurately", () => {
     const loopback = parseIPv4("127.0.0.1");
     expect(loopback).not.toBeNull();
     expect(isBlockedIPv4Int(loopback!)).toBe(true);
 
+    expect(parseIPv4("0177.0.0.1")).toBe(loopback);
+    expect(parseIPv4("0x7f000001")).toBe(loopback);
+    expect(parseIPv4("127.1")).toBe(loopback);
+    expect(parseIPv4("2130706433")).toBe(loopback);
+    expect(parseIPv4("012.0.0.1")).toBe(parseIPv4("10.0.0.1"));
+    expect(isBlockedIPv4Int(parseIPv4("012.0.0.1")!)).toBe(true);
+    expect(parseIPv4("08.0.0.1")).toBeNull();
+    expect(parseIPv4("example.com")).toBeNull();
+
     const v6 = parseIPv6("fe80::1");
     expect(v6).not.toBeNull();
     expect(isBlockedIPv6(v6!)).toBe(true);
+
+    const discardV6 = parseIPv6("100::1");
+    expect(discardV6).not.toBeNull();
+    expect(isBlockedIPv6(discardV6!)).toBe(true);
+  });
+});
+
+describe("shouldAllowBrowserRequest", () => {
+  it("blocks unsafe http(s) and non-http(s) subrequests during browser rendering", () => {
+    expect(shouldAllowBrowserRequest("HTTP://127.0.0.1/secret", "xhr")).toEqual({
+      allow: false,
+      errorCode: "blockedbyclient",
+    });
+    expect(shouldAllowBrowserRequest("http://169.254.169.254/latest/meta-data/", "fetch")).toEqual({
+      allow: false,
+      errorCode: "blockedbyclient",
+    });
+    expect(shouldAllowBrowserRequest("file:///etc/passwd", "document")).toEqual({
+      allow: false,
+      errorCode: "blockedbyclient",
+    });
+    expect(shouldAllowBrowserRequest("ftp://example.com/file", "other")).toEqual({
+      allow: false,
+      errorCode: "blockedbyclient",
+    });
+    expect(shouldAllowBrowserRequest("ws://127.0.0.1:8080", "websocket")).toEqual({
+      allow: false,
+      errorCode: "blockedbyclient",
+    });
+    expect(shouldAllowBrowserRequest("chrome://settings", "document")).toEqual({
+      allow: false,
+      errorCode: "blockedbyclient",
+    });
+  });
+
+  it("allows public documents/scripts and benign browser schemes while dropping heavy assets", () => {
+    expect(shouldAllowBrowserRequest("https://example.com/app.js", "script")).toEqual({
+      allow: true,
+    });
+    expect(shouldAllowBrowserRequest("about:blank", "document")).toEqual({ allow: true });
+    expect(shouldAllowBrowserRequest("data:text/css,body{}", "stylesheet")).toEqual({
+      allow: true,
+    });
+    expect(shouldAllowBrowserRequest("https://example.com/hero.png", "image")).toEqual({
+      allow: false,
+    });
   });
 });
 
